@@ -71,3 +71,25 @@ test('verified JSON import, breakdown, and privacy-preserving share controls are
 test('long normalization notes wrap without widening the page', () => {
   assert.match(css, /\.analysis-note\s*\{[^}]*overflow-wrap:\s*anywhere;/su);
 });
+
+test('editing text clears prior sharing consent and invalidates late imports', async () => {
+  const source = fs.readFileSync(path.join(root, 'script.js'), 'utf8');
+  const scope = {
+    document: { getElementById: id => id === 'share-include-input' ? consent : {} },
+    renderActionStatus() {}, renderImportStatus() {},
+    MAX_ANALYSIS_FILE_SIZE: 100, importVersion: 0, copyVersion: 0,
+  };
+  const consent = { checked: true };
+  for (const name of ['clearResult', 'importJson']) {
+    const block = source.match(new RegExp('  (?:async )?function ' + name + '\\([^]*?\\n  \\}'))[0];
+    require('node:vm').runInNewContext(block, scope);
+  }
+  let finish;
+  const file = { size: 2, text: () => new Promise(resolve => { finish = resolve; }) };
+  const pending = scope.importJson({ currentTarget: { files: [file] } });
+  scope.clearResult();
+  assert.equal(consent.checked, false);
+  finish('{}');
+  await pending;
+  assert.equal(scope.lastImportStatusKey, null);
+});
