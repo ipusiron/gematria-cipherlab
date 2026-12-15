@@ -118,6 +118,14 @@
   let lastBreakdown = null;
   let lastActionStatusKey = null;
   let lastImportStatusKey = null;
+  let importVersion = 0;
+  let copyVersion = 0;
+
+  function resetCopyStatus() {
+    copyVersion++;
+    lastActionStatusKey = null;
+    renderActionStatus();
+  }
   let modalTrigger = null;
 
   function selectInitialLanguage() {
@@ -518,6 +526,8 @@
   }
 
   function calculate() {
+    importVersion++;
+    copyVersion++;
     const schemeId = getCurrentSchemeId();
     if (!schemeId) return;
 
@@ -548,6 +558,10 @@
   }
 
   function clearResult() {
+    importVersion++;
+    copyVersion++;
+    // Consent to include the text applies only to this input.
+    document.getElementById('share-include-input').checked = false;
     lastPackage = null;
     lastBreakdown = null;
     lastActionStatusKey = null;
@@ -678,7 +692,7 @@
     ].join('\n');
   }
 
-  async function writeClipboard(text) {
+  async function writeClipboard(text, version) {
     if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       try {
         await navigator.clipboard.writeText(text);
@@ -688,6 +702,7 @@
       }
     }
 
+    if (version !== copyVersion) return;
     const activeElement = document.activeElement;
     const temporary = document.createElement('textarea');
     temporary.value = text;
@@ -695,23 +710,25 @@
     temporary.className = 'clipboard-fallback';
     document.body.append(temporary);
     temporary.select();
-    const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
-    temporary.remove();
-    if (activeElement && typeof activeElement.focus === 'function') {
-      activeElement.focus();
-    }
-    if (!copied) {
-      throw new Error('clipboard-unavailable');
+    try {
+      if (!document.execCommand?.('copy')) throw new Error('clipboard-unavailable');
+    } finally {
+      temporary.remove();
+      activeElement?.focus();
     }
   }
 
   async function copySummary() {
     if (!lastPackage) return;
 
+    resetCopyStatus();
+    const version = copyVersion;
     try {
-      await writeClipboard(buildCopySummary(lastPackage));
+      await writeClipboard(buildCopySummary(lastPackage), version);
+      if (version !== copyVersion) return;
       lastActionStatusKey = 'export.copied';
     } catch (_error) {
+      if (version !== copyVersion) return;
       lastActionStatusKey = 'export.copyFailed';
     }
     renderActionStatus();
@@ -730,6 +747,7 @@
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    copyVersion++;
     lastActionStatusKey = 'export.downloaded';
     renderActionStatus();
   }
@@ -746,6 +764,8 @@
     const fileInput = event.currentTarget;
     const file = fileInput.files && fileInput.files[0];
     if (!file) return;
+    fileInput.value = '';
+    const version = ++importVersion;
 
     try {
       if (file.size > MAX_ANALYSIS_FILE_SIZE) {
@@ -754,7 +774,9 @@
         return;
       }
 
-      const parsed = JSON.parse(await file.text());
+      const text = await file.text();
+      if (version !== importVersion) return;
+      const parsed = JSON.parse(text);
       const restored = core.restoreAnalysisPackage(parsed);
       activateScheme(restored.selected.schemeId);
       document.getElementById('input-text').value = restored.selected.input;
@@ -765,10 +787,9 @@
       renderActionStatus();
       renderImportStatus();
     } catch (error) {
+      if (version !== importVersion) return;
       lastImportStatusKey = importErrorKey(error);
       renderImportStatus();
-    } finally {
-      fileInput.value = '';
     }
   }
 
@@ -796,13 +817,17 @@
   async function copyShareUrl() {
     if (!lastPackage) return;
 
+    resetCopyStatus();
+    const version = copyVersion;
     try {
       const share = buildShareUrl();
-      await writeClipboard(share.href);
+      await writeClipboard(share.href, version);
+      if (version !== copyVersion) return;
       lastActionStatusKey = share.includesInput
         ? 'share.copiedWithInput'
         : 'share.copiedWithoutInput';
     } catch (error) {
+      if (version !== copyVersion) return;
       lastActionStatusKey = error.message === 'share-url-too-long'
         ? 'share.tooLong'
         : 'export.copyFailed';
@@ -862,6 +887,7 @@
   }
 
   function toggleLanguage() {
+    resetCopyStatus();
     currentLanguage = currentLanguage === 'ja' ? 'en' : 'ja';
     try {
       window.localStorage.setItem('gematria-lang', currentLanguage);
@@ -908,7 +934,9 @@
     document.getElementById('copy-share-url').addEventListener('click', copyShareUrl);
     const textInput = document.getElementById('input-text');
     textInput.addEventListener('input', clearResult);
+    document.getElementById('share-include-input').addEventListener('change', resetCopyStatus);
     textInput.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         calculate();
